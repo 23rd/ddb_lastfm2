@@ -68,11 +68,39 @@ both Now Playing and submission whenever the expression returns any text,
 including a literal zero. For example, `$if($stricmp(%genre%,Podcast),skip,)`
 excludes the Podcast genre. The MusicBrainz recording ID is optional.
 
-Artist and title must be present. When playback switches or stops, the track
-must be longer than 30 seconds and have played for half its duration or four
-minutes, whichever comes first. Unknown durations can update Now Playing only.
-The queue stores eligible completed plays, so a crash during playback can lose
-the current track. Now Playing updates are transient.
+Artist and title must be present. The plugin captures the formatted tags when
+the track starts. A new play picks up changes to tag formats and exclusions.
+
+## Playback timing
+
+**Now Playing delay (seconds)** defaults to 5 and accepts 0–30. Even at zero
+the plugin waits for playback to advance. It checks the player's position locally
+every half second while needed. Pausing stops the clock and cancels any pending
+Now Playing update. Resuming continues the clock. A play already announced to
+Last.fm is not announced again on every resume. Last.fm may continue showing a
+previously received status until it expires.
+
+A track longer than 30 seconds qualifies after half its duration or four minutes,
+whichever comes first. The plugin records it in SQLite as soon as the local
+counter reaches the threshold. The counter ignores seek jumps, stalls, pauses
+and long gaps between samples. If it undercounts, the plugin checks DeaDBeeF's
+final playback time at track change or stop. A play already queued is skipped
+at that point, even if its row has been acknowledged and removed. An unknown
+duration allows Now Playing only.
+
+## Request limits
+
+- The worker starts at most one API request per second across all methods.
+  Now Playing updates are at least five seconds apart. Only the latest pending
+  update is retained, and changing tracks cancels it.
+- HTTP 429 or Last.fm error 29 pauses the whole worker for at least one minute.
+  Consecutive limits double this pause up to one hour. The macOS build also
+  honors longer Retry-After values through libcurl. The deadline survives a
+  restart and manual retry. New qualifying plays stay in the queue.
+- **Last.fm → Show status** reports requests since launch by type, the pending
+  count and any API cooldown. Viewing status makes no network requests.
+  These limits apply to this plugin instance. Other clients can share the
+  application's or network's allowance.
 
 ## Delivery and troubleshooting
 
