@@ -123,6 +123,9 @@ std::string Service::status() {
     auto remaining = pacing.remaining(Clock::now());
     if (remaining > 0s)
         description += " | API cooldown: " + std::to_string(remaining.count()) + " s";
+    description += "\nRequests since launch — Now Playing: " + std::to_string(updates) +
+                   " | Batches: " + std::to_string(batches) +
+                   " | Auth: " + std::to_string(authorizations);
     if (!message.empty())
         description += "\n" + message;
     return description;
@@ -181,6 +184,12 @@ void Service::run() {
                 params = scrobbles(batch.tracks);
                 params["sk"] = session.key;
             }
+            if (job == Job::Playing)
+                ++updates;
+            else if (job == Job::Batch)
+                ++batches;
+            else
+                ++authorizations;
             pacing.start(Clock::now(), job == Job::Playing);
             lock.unlock();
             auto xml = hooks.send(sign(params, app, hooks.md5), stop);

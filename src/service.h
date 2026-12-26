@@ -56,6 +56,7 @@ class Service {
     bool connecting = false;
     Time poll{}, expires{}, flush{};
     Pacing pacing;
+    uint64_t updates = 0, batches = 0, authorizations = 0;
     int delay = 5;
     int pollDelay = 3;
     std::thread worker;

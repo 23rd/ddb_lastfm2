@@ -46,6 +46,7 @@ int main() {
                 s.retry();
             }
             s.connect();
+            CHECK(s.status().find("Now Playing: 0 | Batches: 1 | Auth: 0") != std::string::npos);
         }
         {
             Service s(path.string(), hooks, cfg, user);

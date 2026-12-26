@@ -43,6 +43,7 @@ int main() {
         std::this_thread::sleep_for(50ms);
     CHECK(announced == 1 && submitted == 1);
     CHECK(s.status().find("Pending: 0") != std::string::npos);
+    CHECK(s.status().find("Now Playing: 1 | Batches: 1 | Auth: 0") != std::string::npos);
     m.pause(true);
     m.pause(false);
     m.end(1, 17, track.started);
