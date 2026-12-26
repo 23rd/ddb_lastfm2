@@ -32,10 +32,13 @@ void Monitor::start(uintptr_t item, Track track, double duration) {
         play.reset();
         return;
     }
-    if (play && play->item == item && play->track.started == track.started)
+    auto s = read();
+    // Restoring a paused track can emit START, PAUSE, START in the same second.
+    // Bind to the paused start and date this listen from the subsequent resume.
+    if (play && play->item == item && play->track.started == track.started &&
+        !(s.paused && play->progress.listened() == 0 && !play->queued))
         return;
     cancelPlaying();
-    auto s = read();
     play.emplace(item, std::move(track), duration);
     play->progress.baseline(Listen::Clock::now(), s.item == item ? s.position : -1);
     play->paused = s.paused;

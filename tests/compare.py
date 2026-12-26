@@ -46,6 +46,16 @@ class Audit(unittest.TestCase):
         report, status = run(self.args)
         self.assertEqual((report["verdict"], status),("LOCAL_ONLY",2))
 
+    def test_restored_pause(self):
+        self.db.execute("DELETE FROM events WHERE id>3")
+        self.db.execute("INSERT INTO events SELECT 4,11010,user,'pause',2,0,0,0,artist,title,album,duration,0,0 FROM events WHERE id=2")
+        self.db.execute("INSERT INTO events SELECT 5,11020,user,'start_paused',0,0,0,11,artist,title,album,duration,0,0 FROM events WHERE id=2")
+        self.db.commit()
+        self.args.history = None
+        report, status = run(self.args)
+        self.assertEqual(report["local"], {"restore_notification":1, "restored_paused":1})
+        self.assertEqual(status,2)
+
     def test_control(self):
         self.assertEqual(run(self.args)[1],0)
 

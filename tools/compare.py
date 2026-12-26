@@ -94,6 +94,15 @@ def classify(events, pending, begin, end):
         elif kind in ("finish", "change", "queued") and begin <= e["at_ms"]//1000 <= end:
             problems.append(f"Unlinked {kind} event {e['id']}")
 
+    # Preserve both raw events. Only the paused start represents this listen.
+    notifications = set()
+    ordered = list(starts.values())
+    for a,b in zip(ordered, ordered[1:]):
+        kinds = {e["kind"] for e in by_play[a["id"]]}
+        if (b["kind"] == "start_paused" and 0 <= b["at_ms"] - a["at_ms"] <= 2000
+                and identity(a)[1:] == identity(b)[1:] and a["album"] == b["album"]
+                and "pause" in kinds and kinds <= {"formatted","pause","seek"}):
+            notifications.add(a["id"])
     plays = []
     for pid, first in starts.items():
         trace = by_play[pid]
@@ -115,6 +124,16 @@ def classify(events, pending, begin, end):
                      duration=first["duration"], pauses=len(find("pause")), seeks=len(find("seek")),
                      issues=[])
         issues = entry["issues"]
+        if pid in notifications:
+            entry.update(state="restore_notification", deliveries=[])
+            plays.append(entry)
+            continue
+        idle = (first["kind"] == "start_paused" and not resumes
+                and not find("queued") and not find("attempt") and not finish and not change)
+        if idle:
+            entry.update(state="restored_paused", deliveries=[])
+            plays.append(entry)
+            continue
         if len(finish) != 1 or len(change) != 1:
             issues.append("incomplete_host_events")
         if finish and change and finish[0]["played"] != change[0]["played"]:

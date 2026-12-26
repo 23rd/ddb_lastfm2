@@ -115,6 +115,10 @@ int main(int argc, char** argv) {
     play(1, 180, 170);
     config["lastfm.enable"] = "0";
     p->message(DB_EV_CONFIGCHANGED, 0, 0, 0);
+    paused = false;
+    start.started_timestamp = 2;
+    p->message(DB_EV_SONGSTARTED, reinterpret_cast<uintptr_t>(&start), 0, 0);
+    paused = true;
     p->message(DB_EV_PAUSED, 0, 1, 0);
     position = 177;
     start.started_timestamp = 2;
@@ -176,6 +180,13 @@ int main(int argc, char** argv) {
     CHECK(sqlite3_column_int(st, 3) == 1);
     CHECK(sqlite3_column_int(st, 4) == 1);
     CHECK(sqlite3_column_int(st, 5) >= 3);
+    sqlite3_finalize(st);
+    CHECK(sqlite3_prepare_v2(
+              db,
+              "SELECT count(*) FROM events AS a JOIN events AS b ON a.play_id=b.id WHERE "
+              "a.kind='attempt' AND a.queue_id=0 AND b.kind='start_paused' AND a.started>2",
+              -1, &st, nullptr) == SQLITE_OK);
+    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
     sqlite3_finalize(st);
     sqlite3_close(db);
     std::filesystem::remove_all(root);
