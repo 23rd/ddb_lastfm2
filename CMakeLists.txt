@@ -28,6 +28,7 @@ if(BUILD_TESTING)
     add_check(api)
     add_check(queue)
     add_check(service)
+    add_check(pacing)
 endif()
 
 find_path(DEADBEEF_INCLUDE_DIR deadbeef/deadbeef.h

@@ -187,17 +187,22 @@ std::string post(const std::string& body, const std::atomic_bool& cancel) {
         throw Error("Last.fm connection failed");
     long status = 0;
     curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
+    curl_off_t wait = 0;
+#if LIBCURL_VERSION_NUM >= 0x074200
+    curl_easy_getinfo(h, CURLINFO_RETRY_AFTER, &wait);
+#endif
     if (status == 429 || status >= 500)
-        throw Error("Last.fm temporarily unavailable", int(status));
+        throw Error("Last.fm temporarily unavailable", int(status), true, wait);
     // Last.fm can return a structured API error with an HTTP 4xx status.
-    if (status < 200 || status >= 300) {
+    if (status < 200 || status >= 300 || wait > 0) {
         try {
             parse(response, "");
         } catch (const Error& e) {
             if (e.code)
-                throw;
+                throw Error(e.what(), e.code, e.retry, wait);
         }
-        throw Error("Last.fm HTTP error", int(status), status == 408);
+        if (status < 200 || status >= 300)
+            throw Error("Last.fm HTTP error", int(status), status == 408, wait);
     }
     return response;
 }

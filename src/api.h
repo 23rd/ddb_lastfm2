@@ -29,8 +29,9 @@ struct Reply {
 struct Error : std::runtime_error {
     int code;
     bool retry;
-    Error(const char* reason, int code = 0, bool retry = true)
-        : std::runtime_error(reason), code(code), retry(retry) {}
+    int64_t retryAfter;
+    Error(const char* reason, int code = 0, bool retry = true, int64_t retryAfter = 0)
+        : std::runtime_error(reason), code(code), retry(retry), retryAfter(retryAfter) {}
 };
 
 using Digest = std::function<std::string(const std::string&)>;

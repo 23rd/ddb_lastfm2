@@ -1,11 +1,18 @@
 #include "service.h"
 #include <algorithm>
+#include <ctime>
 #include <utility>
 using namespace std::chrono_literals;
 namespace lfm {
 Service::Service(const std::string& path, Hooks callbacks, Settings initial, Session restored)
     : queue(path), hooks(std::move(callbacks)), settings(std::move(initial)),
-      session(std::move(restored)), worker(&Service::run, this) {}
+      session(std::move(restored)) {
+    auto until = queue.resumeAt();
+    auto wall = std::time(nullptr);
+    if (until > wall)
+        pacing.defer(Clock::now(), std::chrono::seconds(until - wall), false);
+    worker = std::thread(&Service::run, this);
+}
 Service::~Service() {
     {
         std::lock_guard lock(mutex);
@@ -50,6 +57,8 @@ void Service::configure(Settings next) {
 }
 void Service::connect() {
     std::lock_guard lock(mutex);
+    if (connecting)
+        return;
     reset();
     if (!settings.app.valid()) {
         report("Enter the API key and shared secret in plugin settings.");
@@ -99,6 +108,9 @@ std::string Service::status() {
         description += " | Paused: disable the built-in scrobbler";
     else if (!settings.enabled)
         description += " | Scrobbling disabled";
+    auto remaining = pacing.remaining(Clock::now());
+    if (remaining > 0s)
+        description += " | API cooldown: " + std::to_string(remaining.count()) + " s";
     if (!message.empty())
         description += "\n" + message;
     return description;
@@ -109,15 +121,25 @@ void Service::run() {
     while (!stop) {
         Job job;
         auto now = Clock::now();
-        if (connecting && now >= poll)
+        auto auth = connecting ? std::max(poll, pacing.earliest()) : Time::max();
+        auto playing = active() && current ? pacing.earliest(true) : Time::max();
+        auto batchDue = active() ? std::max(flush, pacing.earliest()) : Time::max();
+        if (connecting && !token.empty() && now >= expires) {
+            connecting = false;
+            token.clear();
+            report("Authorization timed out. Connect again.");
+            continue;
+        }
+        if (now >= auth)
             job = token.empty() ? Job::Token : Job::Session;
-        else if (active() && current)
+        else if (now >= playing)
             job = Job::Playing;
-        else if (active() && now >= flush)
+        else if (now >= batchDue)
             job = Job::Batch;
         else {
-            auto deadline =
-                std::min(connecting ? poll : Time::max(), active() ? flush : Time::max());
+            auto deadline = std::min({auth, playing, batchDue});
+            if (connecting && !token.empty())
+                deadline = std::min(deadline, expires);
             if (deadline == Time::max())
                 cv.wait(lock);
             else
@@ -132,8 +154,6 @@ void Service::run() {
             if (job == Job::Token)
                 params = {{"method", "auth.getToken"}};
             else if (job == Job::Session) {
-                if (now >= expires)
-                    throw Error("Authorization timed out. Connect again.", 0, false);
                 params = {{"method", "auth.getSession"}, {"token", token}};
             } else if (job == Job::Playing) {
                 auto track = std::exchange(current, std::nullopt);
@@ -149,10 +169,12 @@ void Service::run() {
                 params = scrobbles(batch.tracks);
                 params["sk"] = session.key;
             }
+            pacing.start(Clock::now(), job == Job::Playing);
             lock.unlock();
             auto xml = hooks.send(sign(params, app, hooks.md5), stop);
             auto reply = parse(xml, params.at("method"), batch.ids.size());
             lock.lock();
+            pacing.success();
             // The server may have committed these rows during a local account switch.
             if (job == Job::Batch)
                 queue.acknowledge(batch, reply.ignored);
@@ -169,6 +191,7 @@ void Service::run() {
                 if (!opened)
                     throw Error("Could not open the browser.", 0, false);
                 report("Approve access in the browser.");
+                pollDelay = 3;
                 poll = Clock::now() + 2s;
                 expires = Clock::now() + 5min;
             } else if (job == Job::Session) {
@@ -197,13 +220,24 @@ void Service::run() {
         } catch (const std::exception& e) {
             if (!lock.owns_lock())
                 lock.lock();
-            if (stop || generation != revision)
-                continue;
             auto err = dynamic_cast<const Error*>(&e);
             int code = err ? err->code : 0;
             bool transient = !err || err->retry;
+            bool limited = code == 29 || code == 429;
+            if (limited || (err && err->retryAfter > 0)) {
+                auto at = Clock::now();
+                pacing.defer(at, std::chrono::seconds(err->retryAfter), limited);
+                try {
+                    queue.deferUntil(std::time(nullptr) + pacing.remaining(at).count() + 1);
+                } catch (const Error&) {
+                    hooks.log("Could not persist API cooldown.");
+                }
+            }
+            if (stop || generation != revision)
+                continue;
             if (job == Job::Session && (code == 14 || transient) && Clock::now() < expires) {
-                poll = Clock::now() + (code == 14 ? 3s : 10s);
+                poll = Clock::now() + std::chrono::seconds(code == 14 ? pollDelay : 10);
+                pollDelay = std::min(pollDelay + 2, 10);
                 continue;
             }
             if (job == Job::Token || job == Job::Session) {

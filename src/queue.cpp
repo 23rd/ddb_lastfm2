@@ -47,11 +47,26 @@ Queue::Queue(const std::string& path) : db(nullptr, sqlite3_close) {
     sqlite3_busy_timeout(handle, 250);
     Statement(
         handle,
+        "CREATE TABLE IF NOT EXISTS throttle (id INTEGER PRIMARY KEY, resume INTEGER NOT NULL)")
+        .step();
+    Statement(
+        handle,
         "CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT,"
         "user TEXT NOT NULL,started INTEGER NOT NULL,artist TEXT NOT NULL,title TEXT NOT NULL,"
         "album TEXT NOT NULL,album_artist TEXT NOT NULL,mbid TEXT NOT NULL,number TEXT NOT NULL,"
         "duration INTEGER NOT NULL, UNIQUE(user,started,artist,title))")
         .step();
+}
+int64_t Queue::resumeAt() {
+    std::lock_guard lock(mutex);
+    Statement q(db.get(), "SELECT resume FROM throttle WHERE id=1");
+    return q.step() ? q.integer(0) : 0;
+}
+void Queue::deferUntil(int64_t timestamp) {
+    std::lock_guard lock(mutex);
+    Statement q(db.get(), "INSERT OR REPLACE INTO throttle(id,resume) VALUES(1,?)");
+    q.bind(1, timestamp);
+    q.step();
 }
 void Queue::push(const std::string& user, const Track& t) {
     std::lock_guard lock(mutex);

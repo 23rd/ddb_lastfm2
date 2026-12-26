@@ -1,4 +1,5 @@
 #pragma once
+#include "pacing.h"
 #include "queue.h"
 #include <chrono>
 #include <condition_variable>
@@ -52,7 +53,9 @@ class Service {
     std::string token, message;
     bool connecting = false;
     Time poll{}, expires{}, flush{};
+    Pacing pacing;
     int delay = 5;
+    int pollDelay = 3;
     std::thread worker;
 };
 } // namespace lfm

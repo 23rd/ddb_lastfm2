@@ -14,6 +14,8 @@ class Queue {
     explicit Queue(const std::string& path);
     void push(const std::string& user, const Track& track);
     Batch next(const std::string& user);
+    int64_t resumeAt();
+    void deferUntil(int64_t timestamp);
     int count(const std::string& user);
     void acknowledge(const Batch& batch, const std::vector<int>& codes);
 
