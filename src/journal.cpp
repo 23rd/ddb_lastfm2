@@ -36,6 +36,13 @@ void Journal::enable(bool on) noexcept {
         return;
     try {
         check(sqlite3_open(path.c_str(), &db));
+#ifndef _WIN32
+        if (path != ":memory:") {
+            using std::filesystem::perms;
+            std::filesystem::permissions(std::filesystem::u8path(path),
+                                         perms::owner_read | perms::owner_write);
+        }
+#endif
         sqlite3_busy_timeout(db, 100);
         check(sqlite3_exec(
             db,

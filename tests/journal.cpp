@@ -47,6 +47,11 @@ int main() {
         s.configure(settings);
         CHECK(s.observe("not_recorded") == 0);
     }
+    std::ifstream stream(log, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(stream)), {});
+    for (auto& value : {settings.app.key, settings.app.secret, user.key})
+        CHECK(bytes.find(value) == std::string::npos);
+    stream.close();
     sqlite3* db = nullptr;
     CHECK(sqlite3_open(log.c_str(), &db) == SQLITE_OK);
     auto count = [&](const char* sql) {
@@ -71,10 +76,5 @@ int main() {
         CHECK(count("SELECT count(*) FROM events") == 1);
     }
     sqlite3_close(db);
-    std::ifstream stream(log, std::ios::binary);
-    std::string bytes((std::istreambuf_iterator<char>(stream)), {});
-    for (auto& value : {settings.app.key, settings.app.secret, user.key})
-        CHECK(bytes.find(value) == std::string::npos);
-    stream.close();
     std::filesystem::remove_all(root);
 }
