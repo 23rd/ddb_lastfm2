@@ -29,8 +29,10 @@ class Service {
     void connect();
     void disconnect();
     void retry();
-    void playing(std::optional<Track> track);
-    void finished(const Track& track);
+    bool accepting();
+    bool playing(const Track& track);
+    bool cancelPlaying();
+    bool enqueue(const Track& track);
     std::string status();
 
   private:

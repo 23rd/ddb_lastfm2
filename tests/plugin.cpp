@@ -11,6 +11,10 @@ namespace {
 std::string root;
 std::map<std::string, std::string> config, tags;
 float duration;
+std::atomic<float> position = 0;
+std::atomic_bool paused = true;
+DB_output_t output{};
+DB_playItem_t item{};
 std::atomic_int nowPlaying = 0, attempts = 0;
 void logger(DB_plugin_t*, uint32_t, const char*, ...) {}
 // Stop at the host digest callback so no HTTP request can leave the test.
@@ -62,6 +66,11 @@ int main(int argc, char** argv) {
     api.pl_get_item_duration = [](DB_playItem_t*) { return duration; };
     api.log_detailed = logger;
     api.md5 = intercept;
+    output.state = []() { return paused ? DDB_PLAYBACK_STATE_PAUSED : DDB_PLAYBACK_STATE_PLAYING; };
+    api.get_output = []() { return &output; };
+    api.streamer_get_playpos = []() { return position.load(); };
+    api.streamer_get_playing_track_safe = []() { return &item; };
+    api.pl_item_unref = [](DB_playItem_t*) {};
     auto p = load(&api);
     CHECK(p && std::string(p->id) == "ddb_lastfm2" && p->type == DB_PLUGIN_MISC);
     int actions = 0;
@@ -78,6 +87,7 @@ int main(int argc, char** argv) {
               {"lastfm2.secret.user", "test"},
               {"lastfm2.secret.session", "fake"},
               {"lastfm2.enabled", "1"},
+              {"lastfm2.delay", "0"},
               {"lastfm.enable", "1"}};
     tags = {{"artist", "A"},
             {"albumartist", "B"},
@@ -85,22 +95,38 @@ int main(int argc, char** argv) {
             {"track", "5/12"},
             {"album", "Compilation"}};
     CHECK(p->start() == 0);
-    DB_playItem_t item{};
+    ddb_event_track_t start{};
+    start.track = &item;
     ddb_event_trackchange_t change{};
     change.from = &item;
     auto play = [&](int timestamp, float seconds, float played) {
         change.started_timestamp = timestamp;
         change.playtime = played;
         duration = seconds;
+        start.started_timestamp = timestamp;
+        p->message(DB_EV_SONGSTARTED, reinterpret_cast<uintptr_t>(&start), 0, 0);
         p->message(DB_EV_SONGCHANGED, reinterpret_cast<uintptr_t>(&change), 0, 0);
     };
     play(1, 180, 170);
     config["lastfm.enable"] = "0";
     p->message(DB_EV_CONFIGCHANGED, 0, 0, 0);
-    ddb_event_track_t start{};
-    start.track = &item;
+    p->message(DB_EV_PAUSED, 0, 1, 0);
+    position = 177;
+    start.started_timestamp = 2;
     p->message(DB_EV_SONGSTARTED, reinterpret_cast<uintptr_t>(&start), 0, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    CHECK(nowPlaying == 0 && attempts == 0);
+    paused = false;
+    p->message(DB_EV_PAUSED, 0, 0, 0);
+    position = 178;
+    p->message(DB_EV_SEEKED, 0, 0, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    CHECK(nowPlaying == 0 && attempts == 0);
+    position = 178.4f;
     waitUntil(nowPlaying);
+    change.playtime = 0.4f;
+    change.started_timestamp = start.started_timestamp;
+    p->message(DB_EV_SONGCHANGED, reinterpret_cast<uintptr_t>(&change), 0, 0);
     play(2, 30, 30);
     play(3, 200, 99);
     play(4, 800, 239);

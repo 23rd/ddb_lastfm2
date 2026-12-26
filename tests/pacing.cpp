@@ -37,7 +37,7 @@ int main() {
             ("ddb-limit-" + std::to_string(Pacing::Clock::now().time_since_epoch().count()));
         {
             Service s(path.string(), hooks, cfg, user);
-            s.finished(t);
+            s.enqueue(t);
             for (int n = 0; n < 200 && s.status().find("cooldown") == std::string::npos; n++)
                 std::this_thread::sleep_for(10ms);
             CHECK(s.status().find("cooldown") != std::string::npos);

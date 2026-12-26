@@ -1,5 +1,5 @@
+#include "monitor.h"
 #include "platform.h"
-#include "service.h"
 #include <cmath>
 #include <deadbeef/deadbeef.h>
 #include <filesystem>
@@ -11,6 +11,25 @@ DB_functions_t* host;
 DB_misc_t plugin{};
 std::mutex lifecycle;
 std::unique_ptr<Service> service;
+std::unique_ptr<Monitor> monitor;
+
+Sample playback() {
+    auto output = host->get_output();
+    auto state = output ? output->state() : DDB_PLAYBACK_STATE_STOPPED;
+    auto item = host->streamer_get_playing_track_safe();
+    auto position = host->streamer_get_playpos();
+    auto id = reinterpret_cast<uintptr_t>(item);
+    if (item)
+        host->pl_item_unref(item);
+    return {id, position, state == DDB_PLAYBACK_STATE_PLAYING, state == DDB_PLAYBACK_STATE_PAUSED};
+}
+
+void configure(const Settings& cfg) {
+    if (!cfg.enabled || cfg.conflict)
+        monitor->clear();
+    monitor->configure(cfg.nowPlaying, host->conf_get_int("lastfm2.delay", 5));
+    service->configure(cfg);
+}
 
 void logMessage(const std::string& text) {
     host->log_detailed(&plugin.plugin, DDB_LOG_LAYER_INFO, "[Last.fm 2] %s\n", text.c_str());
@@ -63,14 +82,19 @@ int start() {
         service = std::make_unique<Service>((dir / "queue.sqlite3").u8string(),
                                             Hooks{md5, platform::browse, save, logMessage}, cfg,
                                             restored);
+        monitor = std::make_unique<Monitor>(*service, playback, logMessage);
+        configure(cfg);
         return 0;
     } catch (...) {
+        monitor.reset();
+        service.reset();
         logMessage("Could not initialize the queue or worker.");
         return -1;
     }
 }
 int stop() {
     std::lock_guard lock(lifecycle);
+    monitor.reset();
     service.reset();
     return 0;
 }
@@ -96,14 +120,10 @@ std::string format(DB_playItem_t* item, const std::string& script) {
         throw Error("Title formatting failed", 0, false);
     return out;
 }
-std::optional<Track> readTrack(DB_playItem_t* item, time_t started, float played, bool finished) {
+std::optional<Track> readTrack(DB_playItem_t* item, time_t started, float duration) {
     if (!item)
         return {};
-    float duration = host->pl_get_item_duration(item);
     if (!std::isfinite(duration) || duration >= float(std::numeric_limits<int>::max()))
-        return {};
-    if (finished && (started <= 0 || !std::isfinite(played) || duration <= 30 ||
-                     (played < 240 && played < duration / 2)))
         return {};
     auto exclude = config("lastfm2.exclude");
     if (!exclude.empty() && !format(item, exclude).empty())
@@ -138,25 +158,36 @@ std::optional<Track> readTrack(DB_playItem_t* item, time_t started, float played
         t.mbid = tag(item, "musicbrainz_trackid");
     return t;
 }
-int message(uint32_t id, uintptr_t data, uint32_t, uint32_t) {
-    if (id != DB_EV_CONFIGCHANGED && id != DB_EV_SONGCHANGED && id != DB_EV_SONGSTARTED)
+int message(uint32_t id, uintptr_t data, uint32_t p1, uint32_t) {
+    if (id != DB_EV_CONFIGCHANGED && id != DB_EV_SONGCHANGED && id != DB_EV_SONGSTARTED &&
+        id != DB_EV_PAUSED && id != DB_EV_SEEK && id != DB_EV_SEEKED)
         return 0;
     std::lock_guard lock(lifecycle);
-    if (!service)
+    if (!monitor)
         return 0;
     try {
-        auto cfg = settings();
-        service->configure(cfg);
-        if (!data || !cfg.enabled || cfg.conflict)
-            return 0;
-        if (id == DB_EV_SONGSTARTED && cfg.nowPlaying) {
-            auto& e = *reinterpret_cast<ddb_event_track_t*>(data);
-            service->playing(readTrack(e.track, e.started_timestamp, 0, false));
-        } else if (id == DB_EV_SONGCHANGED) {
+        if (id == DB_EV_PAUSED)
+            monitor->pause(p1 != 0);
+        else if (id == DB_EV_SEEK || id == DB_EV_SEEKED)
+            monitor->seek();
+        else if (id == DB_EV_CONFIGCHANGED)
+            configure(settings());
+        else if (id == DB_EV_SONGCHANGED && data) {
             auto& e = *reinterpret_cast<ddb_event_trackchange_t*>(data);
-            service->playing(std::nullopt);
-            if (auto t = readTrack(e.from, e.started_timestamp, e.playtime, true))
-                service->finished(*t);
+            monitor->end(reinterpret_cast<uintptr_t>(e.from), e.playtime, e.started_timestamp);
+        } else if (id == DB_EV_SONGSTARTED && data) {
+            auto cfg = settings();
+            configure(cfg);
+            if (!cfg.enabled || cfg.conflict)
+                return 0;
+            auto& e = *reinterpret_cast<ddb_event_track_t*>(data);
+            if (!e.track)
+                return 0;
+            auto duration = host->pl_get_item_duration(e.track);
+            if (auto t = readTrack(e.track, e.started_timestamp, duration))
+                monitor->start(reinterpret_cast<uintptr_t>(e.track), std::move(*t), duration);
+            else
+                monitor->clear();
         }
     } catch (const Error& e) {
         logMessage(e.what());
@@ -171,15 +202,17 @@ int action(DB_plugin_action_t* which, ddb_action_context_t) {
         std::unique_lock lock(lifecycle);
         if (!service)
             return -1;
-        service->configure(settings());
+        configure(settings());
         std::string name = which->name;
         if (name == "lastfm2.connect") {
+            monitor->clear();
             service->connect();
             if (settings().app.valid())
                 return 0;
-        } else if (name == "lastfm2.disconnect")
+        } else if (name == "lastfm2.disconnect") {
+            monitor->clear();
             service->disconnect();
-        else if (name == "lastfm2.retry") {
+        } else if (name == "lastfm2.retry") {
             service->retry();
             return 0;
         }
@@ -211,6 +244,7 @@ property "Enable scrobbling" checkbox lastfm2.enabled 0;
 property "API key" password lastfm2.secret.api_key "";
 property "Shared secret" password lastfm2.secret.shared_secret "";
 property "Update Now Playing" checkbox lastfm2.nowplaying 1;
+property "Now Playing delay (seconds)" spinbtn[0,30,1] lastfm2.delay 5;
 property "Send MusicBrainz recording ID" checkbox lastfm2.mbid 1;
 property "Artist format" entry lastfm2.artist "";
 property "Title format" entry lastfm2.title "";

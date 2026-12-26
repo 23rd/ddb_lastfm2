@@ -47,18 +47,18 @@ int main() {
     CHECK(browser);
     settings.conflict = true;
     s.configure(settings);
-    s.finished(t);
+    s.enqueue(t);
     CHECK(s.status().find("Pending: 0") != std::string::npos);
     settings.conflict = false;
     s.configure(settings);
     s.playing(t);
-    s.finished(t);
+    s.enqueue(t);
     waitFor([&] { return playing == 1 && s.status().find("Will retry") != std::string::npos; });
     CHECK(s.status().find("Pending: 1") != std::string::npos);
     s.retry();
     waitFor([&] { return s.status().find("Pending: 0") != std::string::npos; });
     t.started++;
-    s.finished(t);
+    s.enqueue(t);
     waitFor([&] { return saved == -1; });
     CHECK(s.status().find("Invalid session") != std::string::npos);
 }

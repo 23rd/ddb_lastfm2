@@ -15,7 +15,7 @@ if(NOT TARGET SQLite3::SQLite3)
     add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
 endif()
 find_package(LibXml2 REQUIRED)
-add_library(scrobbler STATIC src/api.cpp src/queue.cpp src/service.cpp)
+add_library(scrobbler STATIC src/api.cpp src/queue.cpp src/service.cpp src/monitor.cpp)
 target_include_directories(scrobbler PUBLIC src)
 target_link_libraries(scrobbler PRIVATE Threads::Threads SQLite3::SQLite3 CURL::libcurl LibXml2::LibXml2)
 
@@ -29,6 +29,8 @@ if(BUILD_TESTING)
     add_check(queue)
     add_check(service)
     add_check(pacing)
+    add_check(listen)
+    add_check(monitor)
 endif()
 
 find_path(DEADBEEF_INCLUDE_DIR deadbeef/deadbeef.h

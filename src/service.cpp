@@ -81,22 +81,34 @@ void Service::retry() {
     delay = 5;
     cv.notify_one();
 }
-void Service::playing(std::optional<Track> t) {
+bool Service::accepting() {
     std::lock_guard lock(mutex);
-    if (active() && settings.nowPlaying)
-        current = std::move(t);
-    else
-        current.reset();
-    cv.notify_one();
+    return active();
 }
-void Service::finished(const Track& t) {
+bool Service::playing(const Track& t) {
     std::lock_guard lock(mutex);
-    if (!active())
-        return;
+    if (!active() || !settings.nowPlaying)
+        return false;
+    current = t;
+    cv.notify_one();
+    return true;
+}
+bool Service::cancelPlaying() {
+    std::lock_guard lock(mutex);
+    bool pending = current.has_value();
+    current.reset();
+    cv.notify_one();
+    return pending;
+}
+bool Service::enqueue(const Track& t) {
+    std::lock_guard lock(mutex);
+    if (!active() || t.started <= 0)
+        return false;
     queue.push(session.user, t);
     if (flush == Time::max() && delay == 5)
         flush = {};
     cv.notify_one();
+    return true;
 }
 std::string Service::status() {
     std::lock_guard lock(mutex);
@@ -214,6 +226,8 @@ void Service::run() {
                     report(std::string(job == Job::Batch ? "Scrobble" : "Now Playing") +
                            " ignored (code " + std::to_string(code) + ").");
                 }
+                if (job == Job::Playing && !rejected)
+                    hooks.log("Now Playing accepted.");
                 if (job == Job::Batch && !rejected)
                     report("Accepted " + std::to_string(batch.ids.size()) + " scrobble(s).");
             }
