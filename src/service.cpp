@@ -5,12 +5,14 @@
 using namespace std::chrono_literals;
 namespace lfm {
 Service::Service(const std::string& path, Hooks callbacks, Settings initial, Session restored)
-    : queue(path), hooks(std::move(callbacks)), settings(std::move(initial)),
+    : queue(path), journal(path), hooks(std::move(callbacks)), settings(std::move(initial)),
       session(std::move(restored)) {
     auto until = queue.resumeAt();
     auto wall = std::time(nullptr);
     if (until > wall)
         pacing.defer(Clock::now(), std::chrono::seconds(until - wall), false);
+    journal.enable(settings.audit && settings.enabled && !settings.conflict);
+    journal.write(session.user, "open");
     worker = std::thread(&Service::run, this);
 }
 Service::~Service() {
@@ -20,6 +22,7 @@ Service::~Service() {
     }
     cv.notify_one();
     worker.join();
+    journal.write(session.user, "close");
 }
 bool Service::active() const {
     return !connecting && settings.enabled && !settings.conflict && settings.app.valid() &&
@@ -40,6 +43,14 @@ void Service::reset() {
 }
 void Service::configure(Settings next) {
     std::lock_guard lock(mutex);
+    bool audit = next.audit && next.enabled && !next.conflict;
+    if (journal.active() != audit) {
+        if (!audit)
+            journal.write(session.user, "close");
+        journal.enable(audit);
+        if (audit)
+            journal.write(session.user, "open");
+    }
     if (settings.app.key != next.app.key || settings.app.secret != next.app.secret) {
         reset();
         session = {};
@@ -100,15 +111,20 @@ bool Service::cancelPlaying() {
     cv.notify_one();
     return pending;
 }
-bool Service::enqueue(const Track& t) {
+bool Service::enqueue(const Track& t, double played) {
     std::lock_guard lock(mutex);
     if (!active() || t.started <= 0)
         return false;
-    queue.push(session.user, t);
+    auto row = queue.push(session.user, t);
+    journal.write(session.user, row ? "queued" : "coalesced", t, t.duration, played, row);
     if (flush == Time::max() && delay == 5)
         flush = {};
     cv.notify_one();
     return true;
+}
+int64_t Service::observe(const char* event, const Track& track, double duration, double played) {
+    std::lock_guard lock(mutex);
+    return journal.write(session.user, event, track, duration, played);
 }
 std::string Service::status() {
     std::lock_guard lock(mutex);
@@ -126,6 +142,9 @@ std::string Service::status() {
     description += "\nRequests since launch — Now Playing: " + std::to_string(updates) +
                    " | Batches: " + std::to_string(batches) +
                    " | Auth: " + std::to_string(authorizations);
+    if (journal.active())
+        description += journal.failed() ? "\nPlayback log incomplete. Check disk access."
+                                        : "\nPlayback log active (7 days)";
     if (!message.empty())
         description += "\n" + message;
     return description;
@@ -163,9 +182,20 @@ void Service::run() {
         }
         auto generation = revision;
         auto app = settings.app;
+        Batch batch;
+        auto user = session.user;
+        int64_t attempt = 0;
+        auto record = [&](const char* event, int code, const Reply* reply = nullptr) {
+            if (!attempt)
+                return;
+            for (size_t i = 0; i < batch.tracks.size(); ++i) {
+                auto& t = batch.tracks[i];
+                auto result = reply ? reply->ignored[i] : code;
+                journal.write(user, event, t, t.duration, 0, batch.ids[i], result, attempt);
+            }
+        };
         try {
             Params params;
-            Batch batch;
             if (job == Job::Token)
                 params = {{"method", "auth.getToken"}};
             else if (job == Job::Session) {
@@ -173,6 +203,8 @@ void Service::run() {
             } else if (job == Job::Playing) {
                 auto track = std::exchange(current, std::nullopt);
                 params = nowPlaying(*track);
+                batch.tracks.push_back(std::move(*track));
+                batch.ids.push_back(0);
                 params["sk"] = session.key;
             } else {
                 batch = queue.next(session.user);
@@ -190,11 +222,18 @@ void Service::run() {
                 ++batches;
             else
                 ++authorizations;
+            if (!batch.tracks.empty() && journal.active()) {
+                attempt =
+                    journal.write(user, job == Job::Playing ? "now_request" : "batch_request");
+                record("attempt", 0);
+            }
             pacing.start(Clock::now(), job == Job::Playing);
             lock.unlock();
             auto xml = hooks.send(sign(params, app, hooks.md5), stop);
             auto reply = parse(xml, params.at("method"), batch.ids.size());
             lock.lock();
+            record("reply", 0, &reply);
+            attempt = 0;
             pacing.success();
             // The server may have committed these rows during a local account switch.
             if (job == Job::Batch)
@@ -246,6 +285,7 @@ void Service::run() {
             auto err = dynamic_cast<const Error*>(&e);
             int code = err ? err->code : 0;
             bool transient = !err || err->retry;
+            record("error", code);
             bool limited = code == 29 || code == 429;
             if (limited || (err && err->retryAfter > 0)) {
                 auto at = Clock::now();

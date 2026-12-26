@@ -13,6 +13,7 @@ struct Track {
     std::string artist, title, album, albumArtist, mbid, number;
     int duration = 0;
     int64_t started = 0;
+    int64_t play = 0; // Local journal correlation only. Never serialized to Last.fm.
 };
 struct Credentials {
     std::string key, secret;

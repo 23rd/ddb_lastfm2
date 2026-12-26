@@ -12,7 +12,7 @@ struct Batch {
 class Queue {
   public:
     explicit Queue(const std::string& path);
-    void push(const std::string& user, const Track& track);
+    int64_t push(const std::string& user, const Track& track);
     Batch next(const std::string& user);
     int64_t resumeAt();
     void deferUntil(int64_t timestamp);

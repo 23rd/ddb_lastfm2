@@ -5,6 +5,7 @@
 #include <deadbeef/deadbeef.h>
 #include <dlfcn.h>
 #include <filesystem>
+#include <sqlite3.h>
 #include <thread>
 
 namespace {
@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
               {"lastfm2.secret.user", "test"},
               {"lastfm2.secret.session", "fake"},
               {"lastfm2.enabled", "1"},
+              {"lastfm2.audit", "1"},
               {"lastfm2.delay", "0"},
               {"lastfm.enable", "1"}};
     tags = {{"artist", "A"},
@@ -105,6 +107,9 @@ int main(int argc, char** argv) {
         duration = seconds;
         start.started_timestamp = timestamp;
         p->message(DB_EV_SONGSTARTED, reinterpret_cast<uintptr_t>(&start), 0, 0);
+        auto end = start;
+        end.playtime = played;
+        p->message(DB_EV_SONGFINISHED, reinterpret_cast<uintptr_t>(&end), 0, 0);
         p->message(DB_EV_SONGCHANGED, reinterpret_cast<uintptr_t>(&change), 0, 0);
     };
     play(1, 180, 170);
@@ -156,5 +161,22 @@ int main(int argc, char** argv) {
     waitUntil(attempts);
     CHECK(p->stop() == 0);
     CHECK(dlclose(lib) == 0);
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open_v2((root + "/ddb_lastfm2/audit.sqlite3").c_str(), &db, SQLITE_OPEN_READONLY,
+                          nullptr) == SQLITE_OK);
+    sqlite3_stmt* st = nullptr;
+    CHECK(sqlite3_prepare_v2(db,
+                             "SELECT "
+                             "count(*),sum(kind='queued'),sum(kind='finish'),sum(kind='excluded'),"
+                             "sum(kind='start_paused'),sum(kind='error') FROM events",
+                             -1, &st, nullptr) == SQLITE_OK);
+    CHECK(sqlite3_step(st) == SQLITE_ROW);
+    CHECK(sqlite3_column_int(st, 1) == 2);
+    CHECK(sqlite3_column_int(st, 2) == 8);
+    CHECK(sqlite3_column_int(st, 3) == 1);
+    CHECK(sqlite3_column_int(st, 4) == 1);
+    CHECK(sqlite3_column_int(st, 5) >= 3);
+    sqlite3_finalize(st);
+    sqlite3_close(db);
     std::filesystem::remove_all(root);
 }

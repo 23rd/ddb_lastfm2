@@ -12,6 +12,9 @@ DB_misc_t plugin{};
 std::mutex lifecycle;
 std::unique_ptr<Service> service;
 std::unique_ptr<Monitor> monitor;
+int64_t observedPlay = 0;
+uintptr_t observedItem = 0;
+bool auditing = false;
 
 Sample playback() {
     auto output = host->get_output();
@@ -25,6 +28,9 @@ Sample playback() {
 }
 
 void configure(const Settings& cfg) {
+    auditing = cfg.audit && cfg.enabled && !cfg.conflict;
+    if (!auditing)
+        observedPlay = 0;
     if (!cfg.enabled || cfg.conflict)
         monitor->clear();
     monitor->configure(cfg.nowPlaying, host->conf_get_int("lastfm2.delay", 5));
@@ -43,7 +49,8 @@ Settings settings() {
     return {{config("lastfm2.secret.api_key"), config("lastfm2.secret.shared_secret")},
             host->conf_get_int("lastfm2.enabled", 0) != 0,
             host->conf_get_int("lastfm2.nowplaying", 1) != 0,
-            host->conf_get_int("lastfm.enable", 0) != 0};
+            host->conf_get_int("lastfm.enable", 0) != 0,
+            host->conf_get_int("lastfm2.audit", 0) != 0};
 }
 void save(const Credentials& app, const Session& session) {
     host->conf_set_str("lastfm2.secret.session", session.key.c_str());
@@ -94,6 +101,8 @@ int start() {
 }
 int stop() {
     std::lock_guard lock(lifecycle);
+    observedPlay = 0;
+    observedItem = 0;
     monitor.reset();
     service.reset();
     return 0;
@@ -120,14 +129,17 @@ std::string format(DB_playItem_t* item, const std::string& script) {
         throw Error("Title formatting failed", 0, false);
     return out;
 }
-std::optional<Track> readTrack(DB_playItem_t* item, time_t started, float duration) {
+std::optional<Track> readTrack(DB_playItem_t* item, time_t started, float duration,
+                               const char*& skip) {
     if (!item)
         return {};
     if (!std::isfinite(duration) || duration >= float(std::numeric_limits<int>::max()))
         return {};
     auto exclude = config("lastfm2.exclude");
-    if (!exclude.empty() && !format(item, exclude).empty())
+    if (!exclude.empty() && !format(item, exclude).empty()) {
+        skip = "excluded";
         return {};
+    }
     auto field = [&](const char* key, const char* name) {
         auto script = config(key);
         return script.empty() ? tag(item, name) : format(item, script);
@@ -158,14 +170,50 @@ std::optional<Track> readTrack(DB_playItem_t* item, time_t started, float durati
         t.mbid = tag(item, "musicbrainz_trackid");
     return t;
 }
+// Observe the host before filtering metadata or making delivery decisions.
+// SONGFINISHED carries the player's own playtime, independent of Monitor's clock.
+Track observed(DB_playItem_t* item, time_t started) {
+    Track raw;
+    raw.started = started;
+    if (item) {
+        raw.artist = tag(item, "artist");
+        raw.title = tag(item, "title");
+        raw.album = tag(item, "album");
+    }
+    if (reinterpret_cast<uintptr_t>(item) == observedItem)
+        raw.play = observedPlay;
+    return raw;
+}
+void observeEvent(uint32_t id, uintptr_t data, uint32_t p1) {
+    if (!auditing)
+        return;
+    if (id == DB_EV_SONGFINISHED && data) {
+        auto& e = *reinterpret_cast<ddb_event_track_t*>(data);
+        service->observe("finish", observed(e.track, e.started_timestamp),
+                         e.track ? host->pl_get_item_duration(e.track) : 0, e.playtime);
+    } else if (id == DB_EV_SONGCHANGED && data) {
+        auto& e = *reinterpret_cast<ddb_event_trackchange_t*>(data);
+        if (e.from)
+            service->observe("change", observed(e.from, e.started_timestamp),
+                             host->pl_get_item_duration(e.from), e.playtime);
+        observedPlay = 0;
+        observedItem = 0;
+    } else if (observedPlay && (id == DB_EV_PAUSED || id == DB_EV_SEEKED)) {
+        Track event;
+        event.play = observedPlay;
+        service->observe(id == DB_EV_SEEKED ? "seek" : (p1 ? "pause" : "resume"), event, 0,
+                         host->streamer_get_playpos());
+    }
+}
 int message(uint32_t id, uintptr_t data, uint32_t p1, uint32_t) {
     if (id != DB_EV_CONFIGCHANGED && id != DB_EV_SONGCHANGED && id != DB_EV_SONGSTARTED &&
-        id != DB_EV_PAUSED && id != DB_EV_SEEK && id != DB_EV_SEEKED)
+        id != DB_EV_PAUSED && id != DB_EV_SEEK && id != DB_EV_SEEKED && id != DB_EV_SONGFINISHED)
         return 0;
     std::lock_guard lock(lifecycle);
     if (!monitor)
         return 0;
     try {
+        observeEvent(id, data, p1);
         if (id == DB_EV_PAUSED)
             monitor->pause(p1 != 0);
         else if (id == DB_EV_SEEK || id == DB_EV_SEEKED)
@@ -184,10 +232,28 @@ int message(uint32_t id, uintptr_t data, uint32_t p1, uint32_t) {
             if (!e.track)
                 return 0;
             auto duration = host->pl_get_item_duration(e.track);
-            if (auto t = readTrack(e.track, e.started_timestamp, duration))
-                monitor->start(reinterpret_cast<uintptr_t>(e.track), std::move(*t), duration);
-            else
+            observedItem = reinterpret_cast<uintptr_t>(e.track);
+            observedPlay = 0;
+            if (auditing) {
+                auto output = host->get_output();
+                bool paused = output && output->state() == DDB_PLAYBACK_STATE_PAUSED;
+                observedPlay = service->observe(paused ? "start_paused" : "start",
+                                                observed(e.track, e.started_timestamp), duration);
+            }
+            const char* skip = "missing_tags";
+            if (auto t = readTrack(e.track, e.started_timestamp, duration, skip)) {
+                t->play = observedPlay;
+                if (auditing)
+                    service->observe("formatted", *t, duration);
+                monitor->start(observedItem, std::move(*t), duration);
+            } else {
+                if (auditing) {
+                    Track item;
+                    item.play = observedPlay;
+                    service->observe(skip, item, duration);
+                }
                 monitor->clear();
+            }
         }
     } catch (const Error& e) {
         logMessage(e.what());
@@ -246,6 +312,7 @@ property "Shared secret" password lastfm2.secret.shared_secret "";
 property "Update Now Playing" checkbox lastfm2.nowplaying 1;
 property "Now Playing delay (seconds)" spinbtn[0,30,1] lastfm2.delay 5;
 property "Send MusicBrainz recording ID" checkbox lastfm2.mbid 1;
+property "Keep local playback log (7 days)" checkbox lastfm2.audit 0;
 property "Artist format" entry lastfm2.artist "";
 property "Title format" entry lastfm2.title "";
 property "Album format" entry lastfm2.album "";

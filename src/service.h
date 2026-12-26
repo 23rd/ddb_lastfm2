@@ -1,4 +1,5 @@
 #pragma once
+#include "journal.h"
 #include "pacing.h"
 #include "queue.h"
 #include <chrono>
@@ -19,6 +20,7 @@ struct Settings {
     bool enabled = false;
     bool nowPlaying = true;
     bool conflict = false;
+    bool audit = false;
 };
 
 class Service {
@@ -32,8 +34,10 @@ class Service {
     bool accepting();
     bool playing(const Track& track);
     bool cancelPlaying();
-    bool enqueue(const Track& track);
+    bool enqueue(const Track& track, double played = 0);
     std::string status();
+    int64_t observe(const char* event, const Track& track = {}, double duration = 0,
+                    double played = 0);
 
   private:
     using Clock = std::chrono::steady_clock;
@@ -44,6 +48,7 @@ class Service {
     void report(std::string text);
     void run();
     Queue queue;
+    Journal journal;
     Hooks hooks;
     Settings settings;
     Session session;

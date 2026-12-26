@@ -68,7 +68,7 @@ void Queue::deferUntil(int64_t timestamp) {
     q.bind(1, timestamp);
     q.step();
 }
-void Queue::push(const std::string& user, const Track& t) {
+int64_t Queue::push(const std::string& user, const Track& t) {
     std::lock_guard lock(mutex);
     Statement q(db.get(),
                 "INSERT OR IGNORE INTO "
@@ -84,6 +84,7 @@ void Queue::push(const std::string& user, const Track& t) {
     q.bind(8, t.number);
     q.bind(9, t.duration);
     q.step();
+    return sqlite3_changes(db.get()) ? sqlite3_last_insert_rowid(db.get()) : 0;
 }
 Batch Queue::next(const std::string& user) {
     std::lock_guard lock(mutex);

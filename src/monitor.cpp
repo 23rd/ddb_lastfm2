@@ -73,7 +73,7 @@ void Monitor::end(uintptr_t item, double hostPlayed, int64_t started) {
     if (previous.item == item && !previous.queued && previous.progress.eligibleAtEnd(hostPlayed)) {
         if (!previous.track.started)
             previous.track.started = started;
-        service.enqueue(previous.track);
+        service.enqueue(previous.track, hostPlayed);
     }
 }
 void Monitor::clear() {
@@ -101,7 +101,7 @@ void Monitor::tick() {
     if (p.track.started <= 0 && p.progress.listened() > 0)
         p.track.started = std::time(nullptr);
     if (!p.queued && p.progress.scrobbleDue()) {
-        p.queued = service.enqueue(p.track);
+        p.queued = service.enqueue(p.track, p.progress.listened());
     }
     if (nowPlaying && !p.announced && p.progress.nowPlayingDue(delay)) {
         p.announced = service.playing(p.track);
