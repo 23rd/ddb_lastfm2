@@ -1,5 +1,4 @@
 #include "platform.h"
-#include <shellapi.h>
 #include <windows.h>
 namespace platform {
 bool browse(const std::string& url) {
