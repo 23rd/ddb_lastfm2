@@ -41,6 +41,13 @@ if(APPLE)
     target_sources(ddb_lastfm2 PRIVATE src/mac.mm)
     set_target_properties(ddb_lastfm2 PROPERTIES SUFFIX ".dylib" OBJCXX_STANDARD 17 OBJCXX_VISIBILITY_PRESET hidden)
     target_link_libraries(ddb_lastfm2 PRIVATE "-framework AppKit")
+    option(DDB_ADHOC_SIGN "Ad-hoc sign all macOS slices for local use" ON)
+    if(DDB_ADHOC_SIGN AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
+        add_custom_command(TARGET ddb_lastfm2 POST_BUILD
+            COMMAND /usr/bin/codesign --force --sign - --timestamp=none
+                    "$<TARGET_FILE:ddb_lastfm2>"
+            VERBATIM)
+    endif()
 elseif(WIN32)
     target_sources(ddb_lastfm2 PRIVATE src/windows.cpp)
     target_link_libraries(ddb_lastfm2 PRIVATE shell32 user32)
