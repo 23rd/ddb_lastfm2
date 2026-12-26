@@ -1,0 +1,7 @@
+/build*/
+.env*
+.DS_Store
+*.sqlite*
+*.dylib
+*.so
+*.dll
