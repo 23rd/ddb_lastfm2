@@ -333,7 +333,7 @@ extern "C" DDB_EXPORT DB_plugin_t* ddb_lastfm2_load(DB_functions_t* api) {
     p.api_vmajor = 1;
     p.api_vminor = 18;
     p.version_major = 0;
-    p.version_minor = 2;
+    p.version_minor = 3;
     p.id = "ddb_lastfm2";
     p.name = "Last.fm Scrobbler 2";
     p.descr = "Disable the built-in scrobbler, enter your application credentials and select "

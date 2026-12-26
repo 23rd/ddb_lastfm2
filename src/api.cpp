@@ -173,7 +173,7 @@ std::string post(const std::string& body, const std::atomic_bool& cancel) {
     auto h = handle.get();
     std::string response;
     curl_easy_setopt(h, CURLOPT_URL, "https://ws.audioscrobbler.com/2.0/");
-    curl_easy_setopt(h, CURLOPT_USERAGENT, "DeaDBeeF-ddb_lastfm2/0.2");
+    curl_easy_setopt(h, CURLOPT_USERAGENT, "DeaDBeeF-ddb_lastfm2/0.3");
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 6L);
     curl_easy_setopt(h, CURLOPT_TIMEOUT, 15L);
