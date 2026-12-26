@@ -117,3 +117,53 @@ duration allows Now Playing only.
 - Duplicate events with the same account, timestamp, artist and title are
   collapsed while pending. If Last.fm accepts a request but its reply is lost,
   a retry can resubmit the same play.
+
+## Verify plays against Last.fm
+
+Turn on **Keep local playback log (7 days)** before the listening period.
+The option defaults to off. The status menu shows whether logging is active.
+The plugin appends events to `audit.sqlite3` beside the queue. It removes
+rows older than seven days on a later write, checking at most hourly while
+enabled. Turning logging off stops new entries and leaves the file in place.
+
+The journal records account names, raw and formatted track tags, times,
+pause/resume and seek events, player-reported duration and playtime, queue
+IDs, per-item attempts and response codes. It omits credentials, media paths
+and HTTP payloads. The log is local plaintext. Keep reports private.
+Recording makes no additional network requests.
+
+Run the local report with Python 3.9 or newer. It prints UTC boundaries,
+including Unix seconds for use below. A local report exits with code 2.
+Select a fixed end after the last test track has stopped and the queue has
+drained. A play that spans the cutoff needs a manual check.
+
+```sh
+python3 tools/compare.py --user USER
+```
+
+Use a separate Last.fm export. If you have read access, supply a read-enabled
+API key in the LASTFM_API_KEY environment variable and run the one-off exporter.
+It reads user.getRecentTracks only, one page at a time. It does not access
+player files or require your shared secret. A scrobbling-only key may lack
+read permission. Replace USER, BEGIN and END with the username and Unix times.
+
+```sh
+umask 077
+python3 tools/export_history.py --user USER --from BEGIN --until END --out ~/audit-history.json
+python3 tools/compare.py --user USER --from BEGIN --until END --history ~/audit-history.json
+```
+
+The comparator also reads an independent JSON export with user, total, to
+and scrobbles (Last.fm track objects with date.uts), or CSV with headers
+artist,track,timestamp,album and timestamps in Unix seconds. CSV account and
+coverage need manual verification. Use --state to override the state directory.
+
+The report recomputes eligibility from DeaDBeeF's SONGFINISHED event. It
+matches each dated history row at most once, by start second, artist and
+title with Unicode normalization and case folding. Album differences are
+reported separately. Time shifts, Last.fm corrections, unfinished plays,
+missing approvals, duplicate candidates and plays from other devices need
+review. It never resubmits anything. Exit 0 means a clean match to the
+supplied export. Exit 1 means review. Exit 2 means no verification.
+The two streams share the player process, so a complete failure to receive
+events cannot be distinguished from silence using local data alone.
